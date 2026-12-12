@@ -480,6 +480,11 @@ input[type="text"] { width: 100%; }
             <button type="button" data-season="estate" aria-pressed="false">Estate</button>
           </div>
         </div>
+        <div class="seg full" role="group" aria-label="Giorni" id="dayTypeSeg">
+          <button type="button" data-daytype="feriali" aria-pressed="true">Lun – Ven</button>
+          <button type="button" data-daytype="we" aria-pressed="false">Sab e dom</button>
+        </div>
+        <div class="card" id="weBox" hidden style="padding:16px 18px;display:grid;gap:8px"></div>
         <div class="card toggle" id="autoCard">
           <div>
             <p style="font-weight:700"><span class="autodot"></span><span id="autoTitle">Automatico attivo</span></p>
@@ -662,7 +667,7 @@ async function liveRefresh() {
 const loggedIn = () => !!(S.token || fastCfg());
 const S = {
   token: store.get("gh_token"), stato: null, storico: [], consumi: null, config: null,
-  draft: null, season: null, range: 1, cons: "litri", view: "giorni", stat: "livello", busy: false,
+  draft: null, season: null, dayType: null, range: 1, cons: "litri", view: "giorni", stat: "livello", busy: false,
   sheet: null, editId: null, tTarget: null, tab: "casa",
 };
 let uid = 0;
@@ -741,7 +746,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function cleanConfig(c) {
   const strip = (l) => sortedSlots(l).map(({ da, soglia, nota, sole }) => ({ da, soglia: soglia ?? null, nota: (nota || "").trim(), sole: !!sole }));
   return { automatico: c.automatico !== false, stagioni: c.stagioni,
-    programmi: { inverno: strip(c.programmi.inverno), estate: strip(c.programmi.estate) },
+    programmi: { inverno: strip(c.programmi.inverno), estate: strip(c.programmi.estate),
+      ...(c.programmi.inverno_we ? { inverno_we: strip(c.programmi.inverno_we) } : {}), ...(c.programmi.estate_we ? { estate_we: strip(c.programmi.estate_we) } : {}) },
     vacanza: c.vacanza || null, notifiche: c.notifiche, sole: c.sole };
 }
 async function saveConfig(mutate, message) {
@@ -784,7 +790,9 @@ function normalizeConfig(raw) {
   return {
     automatico: c.automatico !== false,
     stagioni: { estate_dal: (c.stagioni && c.stagioni.estate_dal) || "04-01", inverno_dal: (c.stagioni && c.stagioni.inverno_dal) || "10-01" },
-    programmi: { inverno: copy(inv), estate: copy(est) },
+    programmi: { inverno: copy(inv), estate: copy(est),
+      inverno_we: c.programmi && Array.isArray(c.programmi.inverno_we) && c.programmi.inverno_we.length ? copy(c.programmi.inverno_we) : null,
+      estate_we: c.programmi && Array.isArray(c.programmi.estate_we) && c.programmi.estate_we.length ? copy(c.programmi.estate_we) : null },
     vacanza: c.vacanza && c.vacanza.dal && c.vacanza.al ? { dal: c.vacanza.dal, al: c.vacanza.al } : null,
     notifiche: { attive: false, topic: "", sotto: 20, boost: true, offline: true, ...(c.notifiche || {}) },
     sole: { attivo: false, surplus_kw: 2, minimo_sempre: 30, ...(c.sole || {}) },
@@ -847,15 +855,20 @@ function sortedSlots(list) { return list.slice().sort((a, b) => toMin(a.da) - to
 function ensureDraft() {
   if (!S.draft) {
     const c = S.config;
-    S.draft = { inverno: c.programmi.inverno.map((f) => ({ ...f, _id: ++uid })), estate: c.programmi.estate.map((f) => ({ ...f, _id: ++uid })) };
+    const mk = (l) => l ? l.map((f) => ({ ...f, _id: ++uid })) : null;
+    S.draft = { inverno: mk(c.programmi.inverno), estate: mk(c.programmi.estate), inverno_we: mk(c.programmi.inverno_we), estate_we: mk(c.programmi.estate_we) };
   }
   return S.draft;
 }
-const draftSlots = () => ensureDraft()[S.season];
+const planKey = () => S.season + (S.dayType === "we" ? "_we" : "");
+const draftSlots = () => ensureDraft()[planKey()] || [];
+const isWeekend = (d) => { const p = romeParts(d); const w = new Date(Date.UTC(+p.y, +p.mo - 1, +p.d)).getUTCDay(); return w === 0 || w === 6; };
+/* il programma che vale adesso: quello del weekend, se c'è, il sabato e la domenica */
+const livePlan = (cfg, d) => { const k = seasonOf(cfg.stagioni, d); return (isWeekend(d) && cfg.programmi[k + "_we"]) || cfg.programmi[k]; };
 function withEnds(list) { const l = sortedSlots(list); return l.map((f, i) => ({ ...f, a: l[(i + 1) % l.length].da })); }
 function currentSlot(list, m) { const l = sortedSlots(list); if (!l.length) return null; let cur = l[l.length - 1]; l.forEach((f) => { if (toMin(f.da) <= m) cur = f; }); return cur; }
 const sigList = (l) => JSON.stringify(sortedSlots(l).map(({ da, soglia, nota, sole }) => [da, soglia ?? null, (nota || "").trim(), !!sole]));
-const isDirty = () => !!S.draft && (sigList(S.draft.inverno) !== sigList(S.config.programmi.inverno) || sigList(S.draft.estate) !== sigList(S.config.programmi.estate));
+const isDirty = () => !!S.draft && ["inverno", "estate", "inverno_we", "estate_we"].some((k) => (S.draft[k] ? sigList(S.draft[k]) : "") !== (S.config.programmi[k] ? sigList(S.config.programmi[k]) : ""));
 const slotFill = (f) => f.soglia == null ? "var(--sunk)" : f.soglia >= 75 ? "#f2552c" : f.soglia >= 45 ? "#ff8a4c" : "#ffb98f";
 const sunActive = () => !!(S.config && S.config.sole && S.config.sole.attivo);
 function activeVacation() { const v = S.config && S.config.vacanza; return v && localToDate(v.al) > new Date() ? v : null; }
@@ -928,7 +941,7 @@ function tankMarks(s) {
   const out = [];
   try {
     const cfg = S.config;
-    if (cfg) { const list = cfg.programmi[seasonOf(cfg.stagioni, new Date())]; const cur = currentSlot(list, romeMinutes(new Date())); if (cur && cur.soglia != null) out.push({ v: cur.soglia, kind: "min" }); }
+    if (cfg) { const list = livePlan(cfg, new Date()); const cur = currentSlot(list, romeMinutes(new Date())); if (cur && cur.soglia != null) out.push({ v: cur.soglia, kind: "min" }); }
   } catch { /* senza programma niente linea */ }
   if (s && s.boost && s.limite_boost && s.limite_boost.pct != null) out.push({ v: s.limite_boost.pct, kind: "boost" });
   return out;
@@ -978,7 +991,7 @@ function drawTank(pct, warm, marks) {
 }
 function renderNowCard() {
   const cfg = S.config; const box = $("nowCard"); if (!cfg) return;
-  const season = seasonOf(cfg.stagioni, new Date()); const list = withEnds(cfg.programmi[season]);
+  const list = withEnds(livePlan(cfg, new Date()));
   const cur = list.find((f) => f.da === currentSlot(list, romeMinutes(new Date())).da);
   const v = cfg.vacanza; const inVac = v && localToDate(v.dal) <= new Date() && new Date() < localToDate(v.al);
   const sub = inVac ? "In vacanza: lo script è fermo"
@@ -1003,12 +1016,24 @@ function renderHomeChart() {
 function renderProgram() {
   const d = ensureDraft(); const live = seasonOf(S.config.stagioni, new Date());
   if (!S.season) S.season = live;
+  const liveWe = isWeekend(new Date()); if (!S.dayType) S.dayType = liveWe ? "we" : "feriali";
+  const we = S.dayType === "we", hasWe = !!d[planKey()] || !we;
+  document.querySelectorAll("[data-daytype]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.daytype === S.dayType));
+    b.innerHTML = (b.dataset.daytype === "we" ? "Sab e dom" : "Lun – Ven") + ((b.dataset.daytype === "we") === liveWe ? '<span class="inuse">• oggi</span>' : "");
+  });
+  const wb = $("weBox"), other = d[S.season + "_we"];
+  wb.hidden = !we;
+  if (we) wb.innerHTML = other
+    ? `<p class="muted small">Sabato e domenica seguono questo programma ${S.season === "estate" ? "estivo" : "invernale"}, non quello dei giorni feriali.</p><button class="btn sm quiet danger" type="button" id="weOff" style="justify-self:start;padding-left:0">Togli e usa quello dei feriali</button>`
+    : `<p style="font-weight:700">Sabato e domenica seguono il programma dei feriali</p><p class="muted small">Se ci si sveglia più tardi, puoi darne uno solo per il weekend: parte da una copia di quello dei feriali, poi lo cambi come vuoi.</p><button class="btn sm primary" type="button" id="weOn" style="justify-self:start">Crea il programma del weekend</button>`;
+  ["dayline", "periods", "btnAdd"].forEach((id) => { const el = $(id); const wrap = id === "dayline" ? el.parentElement : el; wrap.hidden = !hasWe; });
   document.querySelectorAll("[data-season]").forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.season === S.season));
     b.innerHTML = (b.dataset.season === "inverno" ? ICON.snow + "Inverno" : ICON.sun + "Estate") + (b.dataset.season === live ? '<span class="inuse">• in uso</span>' : "");
   });
-  const list = withEnds(d[S.season]); const m = romeMinutes(new Date());
-  const cur = S.season === live ? currentSlot(list, m) : null;
+  const list = withEnds(d[planKey()] || []); const m = romeMinutes(new Date());
+  const cur = S.season === live && we === liveWe ? currentSlot(list, m) : null;
   const segs = [];
   if (list.length) {
     if (toMin(list[0].da) > 0) segs.push({ from: 0, to: toMin(list[0].da), f: list[list.length - 1] });
@@ -1170,11 +1195,17 @@ function sheetSlot() {
     f.da = nv; renderProgram(); sheetSlot();
   };
   $("edStartH").onchange = onTime; $("edStartM").onchange = onTime;
-  $("edDelete").onclick = () => { ensureDraft()[S.season] = draftSlots().filter((x) => x._id !== f._id); closeSheet(); };
+  $("edDelete").onclick = () => { ensureDraft()[planKey()] = draftSlots().filter((x) => x._id !== f._id); closeSheet(); };
   $("edDone").onclick = closeSheet;
 }
 $("periods").addEventListener("click", (e) => { const row = e.target.closest(".period"); if (row) openSheet("fascia", { editId: Number(row.dataset.id) }); });
 document.querySelectorAll("[data-season]").forEach((b) => b.addEventListener("click", () => { S.season = b.dataset.season; renderProgram(); }));
+document.querySelectorAll("[data-daytype]").forEach((b) => b.addEventListener("click", () => { S.dayType = b.dataset.daytype; renderProgram(); }));
+$("weBox").addEventListener("click", (e) => {
+  const d = ensureDraft();
+  if (e.target.closest("#weOn")) { d[S.season + "_we"] = d[S.season].map((f) => ({ ...f, _id: ++uid })); renderProgram(); }
+  if (e.target.closest("#weOff")) { d[S.season + "_we"] = null; renderProgram(); }
+});
 $("btnAdd").addEventListener("click", () => {
   const list = draftSlots(); const used = new Set(list.map((x) => x.da));
   let h = 12; while (used.has(hhmm(h * 60)) && h < 23) h++;
@@ -1185,7 +1216,7 @@ $("btnDiscard").addEventListener("click", () => { S.draft = null; setStatus("pro
 $("btnSave").addEventListener("click", async () => {
   const d = ensureDraft(); const btn = $("btnSave"); btn.disabled = true; setStatus("progStatus", "Salvo…");
   try {
-    await saveConfig((c) => { c.programmi = { inverno: d.inverno, estate: d.estate }; return c; }, "Programma modificato dalla dashboard");
+    await saveConfig((c) => { c.programmi = { inverno: d.inverno, estate: d.estate, inverno_we: d.inverno_we || null, estate_we: d.estate_we || null }; return c; }, "Programma modificato dalla dashboard");
     S.draft = null; renderProgram(); renderNowCard();
     setStatus("progStatus", "Salvato. Vale dal prossimo controllo, entro 30 minuti.", "ok");
   } catch (e) { setStatus("progStatus", e.message, "err"); }
@@ -1253,7 +1284,7 @@ function sheetAdvice() {
     <button class="btn primary" type="button" id="btnUseSug">Usalo nel programma ${S.season === "estate" ? "estivo" : "invernale"}</button>
     <p class="muted small">Lo carico nel programma: lo controlli e decidi tu se salvarlo.</p>`;
   $("btnUseSug").onclick = () => {
-    ensureDraft()[S.season] = sug.slots.map((f) => ({ ...f, sole: !!f.sole, _id: ++uid }));
+    ensureDraft()[planKey()] = sug.slots.map((f) => ({ ...f, sole: !!f.sole, _id: ++uid }));
     closeSheet(); renderProgram(); setStatus("progStatus", "Programma su misura caricato: tocca «Salva» per usarlo.", "ok");
   };
 }
