@@ -748,7 +748,7 @@ async function dispatch(modalita, extra = {}, onStatus = () => {}) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function cleanConfig(c) {
   const strip = (l) => sortedSlots(l).map(({ da, soglia, nota, sole }) => ({ da, soglia: soglia ?? null, nota: (nota || "").trim(), sole: !!sole }));
-  return { automatico: c.automatico !== false, stagioni: c.stagioni,
+  return { automatico: c.automatico !== false, ...(c.pausa_fino && c.pausa_fino > Date.now() ? { pausa_fino: c.pausa_fino } : {}), stagioni: c.stagioni,
     programmi: { inverno: strip(c.programmi.inverno), estate: strip(c.programmi.estate),
       ...(c.programmi.inverno_we ? { inverno_we: strip(c.programmi.inverno_we) } : {}), ...(c.programmi.estate_we ? { estate_we: strip(c.programmi.estate_we) } : {}) },
     vacanza: c.vacanza || null, notifiche: c.notifiche, sole: c.sole };
@@ -792,6 +792,7 @@ function normalizeConfig(raw) {
   const copy = (l) => l.map((f) => ({ da: f.da, soglia: f.soglia ?? null, nota: f.nota || "", sole: !!f.sole }));
   return {
     automatico: c.automatico !== false,
+    pausa_fino: Number(c.pausa_fino) > 0 ? Number(c.pausa_fino) : null,
     stagioni: { estate_dal: (c.stagioni && c.stagioni.estate_dal) || "04-01", inverno_dal: (c.stagioni && c.stagioni.inverno_dal) || "10-01" },
     programmi: { inverno: copy(inv), estate: copy(est),
       inverno_we: c.programmi && Array.isArray(c.programmi.inverno_we) && c.programmi.inverno_we.length ? copy(c.programmi.inverno_we) : null,
@@ -905,9 +906,40 @@ function closeSheet() {
 $("sheetClose").addEventListener("click", closeSheet);
 $("sheetWrap").addEventListener("click", (e) => { if (e.target === $("sheetWrap")) closeSheet(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && S.sheet) closeSheet(); });
+/* pausa dell'automatico: scelta dall'utente (config.pausa_fino) o lasciata dallo spegnimento dall'app (stato.pausa_app_fino) */
+function pauseInfo() {
+  const now = Date.now(), a = S.config && S.config.pausa_fino > now ? S.config.pausa_fino : 0, b = S.stato && S.stato.pausa_app_fino > now ? S.stato.pausa_app_fino : 0;
+  const f = Math.max(a, b); return f ? { fino: f, app: b > a } : null;
+}
+function untilText(ms) { const d = new Date(ms); return (romeParts(d).ymd === romeParts(new Date()).ymd ? "alle " : "domani alle ") + fmtTime(d); }
+function nextMorning() { let t = Date.now() + 60000; t -= t % 60000; for (let i = 0; i < 1800; i++, t += 60000) if (romeMinutes(new Date(t)) === 300) return t; return Date.now() + 12 * 3600e3; }
+async function setPause(ms) {
+  closeSheet();
+  try {
+    await saveConfig((c) => { if (ms == null) { c.automatico = false; c.pausa_fino = null; } else { c.automatico = true; c.pausa_fino = ms; } return c; }, "Pausa dell'automatico dalla dashboard");
+    renderProgram(); renderNowCard();
+  } catch (err) { setStatus("progStatus", err.message, "err"); }
+}
+async function resumeAuto() {
+  try {
+    await saveConfig((c) => { c.automatico = true; c.pausa_fino = null; return c; }, "Programma riattivato dalla dashboard");
+    if (fastCfg()) await fastCall("/riprendi", {}, "POST").catch(() => {});
+    if (S.stato) S.stato.pausa_app_fino = null;
+    renderProgram(); renderNowCard();
+  } catch (err) { setStatus("progStatus", err.message, "err"); }
+}
+function sheetPause() {
+  const now = Date.now(), m = nextMorning(), today = romeParts(new Date(m)).ymd === romeParts(new Date()).ymd;
+  $("sheetTitle").textContent = "Metti in pausa l'automatico";
+  const opts = [["1 ora", now + 3600e3, "Poi riprende da solo"], ["5 ore", now + 5 * 3600e3, "Poi riprende da solo"],
+    [today ? "Fino alle 05:00" : "Fino a domani mattina", m, "Riprende alle 05:00"], ["Finché non lo riaccendo", null, "Resta spento"]];
+  $("sheetBody").innerHTML = `<p>Durante la pausa il Boost non parte da solo. Il pulsante Boost continua a funzionare, e un Boost già acceso da te non viene toccato.</p>
+    ${opts.map((o, i) => `<button type="button" data-pz="${i}" style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:14px 18px;text-align:left;border:0;border-radius:20px;background:var(--surface);color:var(--ink);font:inherit;cursor:pointer;box-shadow:0 1px 0 rgba(42,22,48,.06)"><b>${o[0]}</b><span class="muted small" style="font-weight:500">${o[2]}</span></button>`).join("")}`;
+  document.querySelectorAll("[data-pz]").forEach((b) => b.onclick = () => setPause(opts[+b.dataset.pz][1]));
+}
 function renderSheet() {
   const k = S.sheet; if (!k) return;
-  const map = { boost: sheetBoost, fascia: sheetSlot, vacanza: sheetVac, temperatura: sheetTemp, stagioni: sheetSeasons, notifiche: sheetNotif, sole: sheetSun, prezzo: sheetPrice, veloce: sheetFast, dettagli: sheetDetails, consigli: sheetAdvice };
+  const map = { pausa: sheetPause, boost: sheetBoost, fascia: sheetSlot, vacanza: sheetVac, temperatura: sheetTemp, stagioni: sheetSeasons, notifiche: sheetNotif, sole: sheetSun, prezzo: sheetPrice, veloce: sheetFast, dettagli: sheetDetails, consigli: sheetAdvice };
   map[k]();
 }
 
@@ -999,11 +1031,14 @@ function renderNowCard() {
   const v = cfg.vacanza; const inVac = v && localToDate(v.dal) <= new Date() && new Date() < localToDate(v.al);
   const sub = inVac ? "In vacanza: lo script è fermo"
     : !cfg.automatico ? "Automatico in pausa"
+    : pauseInfo() ? `In pausa fino ${untilText(pauseInfo().fino)}`
     : cur.soglia == null ? `Fino alle ${cur.a} · lascia fare allo scaldabagno`
     : `Fino alle ${cur.a} · tiene almeno ${ilPct(cur.soglia)}`;
-  const badge = cur.soglia == null || inVac || !cfg.automatico ? `<span class="nb" style="background:var(--sunk);color:var(--muted)">${ICON.moon}</span>` : `<span class="nb" style="background:${slotFill(cur)}">${fmtN(cur.soglia)}%</span>`;
+  const badge = cur.soglia == null || inVac || !cfg.automatico || pauseInfo() ? `<span class="nb" style="background:var(--sunk);color:var(--muted)">${ICON.moon}</span>` : `<span class="nb" style="background:${slotFill(cur)}">${fmtN(cur.soglia)}%</span>`;
   const td = ((S.consumi && S.consumi.giornalieri) || []).find((d) => d.data === romeParts(new Date()).ymd);
-  box.innerHTML = `<a class="nowcard" href="#programma">${badge}<span class="nt"><span class="eyebrow">Adesso</span><b>${esc(cur.nota || "Fascia")}</b><span>${sub}</span></span><span class="chev" aria-hidden="true">›</span></a>
+  const pz = pauseInfo();
+  const pzRow = pz ? `<div class="card" style="display:flex;align-items:center;gap:12px;padding:12px 16px;margin-top:10px"><span class="small" style="flex:1;min-width:0">${pz.app ? "Boost spento dall'app Cozytouch: l'automatico aspetta" : "Automatico in pausa"} fino ${untilText(pz.fino)}</span><button class="btn sm primary" type="button" id="pauseResume">Riprendi</button></div>` : "";
+  box.innerHTML = `<a class="nowcard" href="#programma">${badge}<span class="nt"><span class="eyebrow">Adesso</span><b>${esc(cur.nota || "Fascia")}</b><span>${sub}</span></span><span class="chev" aria-hidden="true">›</span></a>${pzRow}
     <div class="today2">
       <a class="minicard" href="#statistiche" data-go="litri"><span class="mi" style="background:var(--cold-soft);color:var(--blue)">${ICON.drop}${trendDot("litri")}</span><span class="mt"><span>Acqua oggi</span><b>${td && td.litri != null ? fmtN(td.litri, 0) + " L" : "–"}</b></span></a>
       <a class="minicard" href="#statistiche" data-go="kwh"><span class="mi" style="background:var(--hot-soft);color:var(--hot)">${ICON.bolt}${trendDot("kwh")}</span><span class="mt"><span>Corrente oggi</span><b>${td && td.kwh != null ? fmtN(td.kwh, 1) + " kWh" : "–"}</b></span></a>
@@ -1060,10 +1095,10 @@ function renderProgram() {
       </button>`;
   }).join("");
   $("savebar").hidden = !isDirty();
-  const on = S.config.automatico !== false;
+  const pz = pauseInfo(), on = S.config.automatico !== false && !pz;
   $("autoSwitch").checked = on; $("autoCard").classList.toggle("off", !on);
   $("autoTitle").textContent = on ? "Automatico attivo" : "Automatico in pausa";
-  $("autoSub").textContent = on ? `Ogni ${S.workerComanda ? 5 : 30} minuti controlla l'acqua calda e accende il Boost se è sotto il minimo della fascia.` : "Lo script non accende il Boost da solo. Riattivalo quando vuoi.";
+  $("autoSub").textContent = on ? `Ogni ${S.workerComanda ? 5 : 30} minuti controlla l'acqua calda e accende il Boost se è sotto il minimo della fascia.` : pz ? `${pz.app ? "Boost spento dall'app Cozytouch: " : ""}il Boost non parte da solo fino ${untilText(pz.fino)}. Puoi sempre accenderlo tu.` : "Lo script non accende il Boost da solo. Riattivalo quando vuoi.";
   renderSugHint();
 }
 function renderSugHint() {
@@ -1226,13 +1261,12 @@ $("btnSave").addEventListener("click", async () => {
   finally { btn.disabled = false; }
 });
 $("autoSwitch").addEventListener("change", async (e) => {
-  const on = e.target.checked; e.target.disabled = true;
-  try {
-    await saveConfig((c) => { c.automatico = on; return c; }, on ? "Programma attivato dalla dashboard" : "Programma in pausa dalla dashboard");
-    renderProgram(); renderNowCard();
-  } catch (err) { e.target.checked = !on; setStatus("progStatus", err.message, "err"); }
-  finally { e.target.disabled = false; }
+  const on = e.target.checked;
+  if (!on) { e.target.checked = true; openSheet("pausa"); return; } // spegnere chiede per quanto tempo
+  e.target.disabled = true; await resumeAuto(); e.target.disabled = false;
 });
+
+$("nowCard").addEventListener("click", (e) => { const b = e.target.closest("#pauseResume"); if (b) { b.disabled = true; resumeAuto(); } });
 
 /* consigli */
 function analyzeUsage() {
