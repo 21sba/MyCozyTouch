@@ -8,7 +8,7 @@
 <clipPath id="in"><path d="M157,121 A99.0,40 0 0 1 355,121 L355,319 A99.0,40 0 0 1 157,319 Z"/></clipPath>
 </defs>
 <rect width="512" height="512" fill="url(#bg)"/>
-<ellipse cx="256" cy="414" rx="150" ry="26" fill="url(#glow)"/>
+<g transform="translate(256 256) scale(1.1) translate(-256 -246)">
 <rect x="202" y="330" width="34" height="92" rx="11" fill="#4f5bd5"/>
 <rect x="276" y="330" width="34" height="92" rx="11" fill="#ff6542"/>
 <path d="M146,116 A110.0,46 0 0 1 366,116 L366,324 A110.0,46 0 0 1 146,324 Z" fill="url(#shell)"/>
@@ -17,4 +17,4 @@
 <path d="M117,192.20000000000002 q30,-12 60,0 q30,12 60,0 q30,-12 60,0 q30,12 60,0 q30,-12 60,0 V369 H117 Z" fill="#ff8a4c" opacity=".45" transform="translate(-14,-8)"/>
 <path d="M117,192.20000000000002 q30,-12 60,0 q30,12 60,0 q30,-12 60,0 q30,12 60,0 q30,-12 60,0 V369 H117 Z" fill="url(#water)"/>
 <rect x="157" y="61" width="198" height="318" fill="url(#side)"/>
-</g></svg>
+</g></g></svg>
